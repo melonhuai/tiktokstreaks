@@ -45,5 +45,6 @@ What if I have a Business/Creator account?: It works, it uses the direct inbox l
 Does my computer need to be on?: Yes, have it awake around the time that you set it up to be.
 
 Questions or bugs, please open and issue and I'll check it whenever I can
+
 Best,
 helen :3
