@@ -1,57 +1,49 @@
-# TikTok Streak Keeper 🔥
+Yooo dis my TikTok Streak Keeper 🔥
 
-I kept losing TikTok streaks because I'd forget to message people, and every time I opened the
-app to send one "streak" I'd end up scrolling for an hour. So I built this.
+so like i kept losing my tt streaks my my friends kept crashing out on me and im lazy af so like this is a good investment. rn its mac only cus i use mac but later on i'll implement a windows version bc im nice
 
-It runs in the background on your Mac every night, checks the friends you picked, and sends a
-quick "streak" message **only to the people who actually need one**. You never have to open TikTok.
+What it does: It runs in the background every night, checked the friends that you picked (you have to set that up) and sends a "streak" message to the people who need one (it checks who you've texted that day and sends to those you need to text to).
 
-> ⚠️ **Unofficial.** Automating TikTok is against TikTok's Terms of Service, and accounts can get
-> restricted for automated activity. I built in guardrails to keep it low-key, but use it at your own risk.
+> READ BTW!! ⚠️⚠️⚠️ Automating TikTok is against TikTok's Terms of Service, and accounts can get restricted for automated activity. I built in guardrails to keep it lowk, but use it at your own risk.
 
-## How it decides who to message
-For each friend you pick:
-| Today… | It does |
-|---|---|
-| you **and** they both messaged | skips them |
-| your last message is already "streak" | skips them (no double texting) |
-| anything else | sends "streak" |
+How it decides who to message:
+- you and they both messaged --> skips them
+- your last message is already "streak" --> skips them (no double texting in my house)
+- anything else --> sends "streak"
 
-## Setup (Mac, ~10 minutes)
-Double-click these in order:
-1. **`setup.command`** installs everything (one time)
-2. **`login.command`** opens TikTok. Log in, then close the window
-3. **`pick-friends.command`** shows your chats; type the numbers of your streak friends
-4. **`test-run.command`** previews who would get a message (sends nothing)
-5. **`schedule.command`** makes it run every night around 10–11 PM
+## Setup (For mac)
+Run these in order:
+1. setup.command --> installs everything (one time)
+2. login.command --> opens TikTok. Log in, then close the window cus it saves
+3. pick-friends.command --> shows your chats, type the numbers of your streak friends
+4. test-run.command --> previews who would get a message (sends nothing, js a test run)
+5. schedule.command --> choose the time you want it to run and it runs around that time
 
 Other buttons:
-- **`run-now.command`** runs it immediately
-- **`unschedule.command`** turns off the nightly run
+- run-now.command --> runs the bot
+- unschedule.command --> turns off the nightly run
 
-> If your Mac says the file is from an unidentified developer: right-click → **Open** → **Open**.
+> If your Mac says the file is from an unidentified developer: right-click --> Open --> Open
 
 ## Guardrails
-So this can't turn into a spam bot:
-- only messages people you **already have a chat with**
-- max **30** friends
-- messages capped at **20 characters**
-- random start time and human-speed typing
-- refreshes and retries instead of guessing when TikTok loads weird
+So you don't get flagged like a bot:
+- only messages people you already have a chat with
+- max 30 friends
+- messages capped at 20 characters
+- random start time and "human" speed typing
+- refreshes and retries
 
 ## Your stuff stays on your computer
-Your TikTok login (`browser-profile/`) and your friends list (`friends.json`) never leave your Mac.
-They're in `.gitignore`, so they can't get uploaded by accident. Don't share them.
+Your TikTok login (browser-profile/) and your friends list (friends.json) stay on YOUR Mac.
+They're in .gitignore, so they can't get uploaded by accident :p
 
 ## FAQ
-**It says "not found" for someone.** TikTok sometimes loads the chat list blank. It already retries
-twice; just run it again, and it won't double-text the people it already got.
+When it says "Not Found" for someone: TikTok sometimes loads the chat list blank, or it is just buggy from loading on the computer. I made it so it retries twice, so just run it again since its a TT thing since it won't double text the people it already sent to. Or just go in and do it yourself haha..
 
-**Business / creator account?** Works. It uses the direct inbox link.
+What if I have a Business/Creator account?: It works, it uses the direct inbox link.
 
-**Does my Mac need to be on?** Yes, awake around 10–11 PM.
+Does my computer need to be on?: Yes, have it awake around the time that you set it up to be.
 
-## Built with
-Python · [Playwright](https://playwright.dev/python/) (browser automation) · macOS launchd (scheduling)
-
-Built by me with help from Claude (AI). I designed how it should work; we debugged it together.
+Questions or bugs, please open and issue and I'll check it whenever I can
+Best,
+helen :3
