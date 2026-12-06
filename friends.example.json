@@ -1,0 +1,8 @@
+{
+  "my_username": "your_tiktok_username",
+  "message": "streak",
+  "friends": [
+    {"name": "Display Name", "username": "their_username"},
+    {"name": "Group chat name (no username needed)"}
+  ]
+}

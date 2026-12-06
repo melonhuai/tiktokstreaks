@@ -1,0 +1,10 @@
+# private: your login session and your real friends list
+browser-profile/
+friends.json
+streaks.log
+.venv/
+__pycache__/
+.DS_Store
+debug.png
+friends.backup.json
+schedule-output.txt

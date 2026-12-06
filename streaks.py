@@ -1,0 +1,381 @@
+"""
+TikTok Streak Keeper
+--------------------
+Keeps your TikTok streaks alive by sending a short message to friends
+you choose, only when a streak actually needs it.
+
+Rules for each friend in friends.json:
+  - both of you already messaged today  -> skip
+  - otherwise                           -> send your streak message
+
+Usage:
+  python3 streaks.py --login     # first time: log into TikTok in a window
+  python3 streaks.py --dry-run   # show who WOULD get a message, send nothing
+  python3 streaks.py             # run for real (in the background, no window)
+
+Unofficial tool. Automating TikTok is against TikTok's terms; use at your own risk.
+"""
+
+import argparse
+import json
+import random
+import sys
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+# ---------- settings ----------
+HERE = Path(__file__).parent
+PROFILE_DIR = HERE / "browser-profile"      # your saved login lives here (never share it)
+FRIENDS_FILE = HERE / "friends.json"
+LOG_FILE = HERE / "streaks.log"
+INBOX_URL = "https://www.tiktok.com/messages?allow_label=true&lang=en&scene=business"  
+MAX_PER_DAY = 30                             # guardrail: never message more people than this
+MAX_MESSAGE_LENGTH = 20                      # guardrail: streak messages stay short
+# TikTok blocks fully "headless" browsers, so instead we open a real window
+# far off-screen. It runs in the background and you never see it.
+HIDDEN_WINDOW_ARGS = ["--window-position=-3000,-3000", "--window-size=1280,900"]
+
+
+def log(msg):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
+    print(line)
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def human_pause(lo=1.5, hi=4.0):
+    """Wait a random amount of time so we don't act like a robot."""
+    time.sleep(random.uniform(lo, hi))
+
+
+def load_friends():
+    if not FRIENDS_FILE.exists():
+        sys.exit("No friends.json yet. Copy friends.example.json to friends.json and edit it.")
+    data = json.loads(FRIENDS_FILE.read_text(encoding="utf-8"))
+    message = data.get("message", "streak")
+    if len(message) > MAX_MESSAGE_LENGTH:
+        sys.exit(f"Streak message must be {MAX_MESSAGE_LENGTH} characters or fewer.")
+    friends = data["friends"]
+    if len(friends) > MAX_PER_DAY:
+        sys.exit(f"Too many friends ({len(friends)}). The limit is {MAX_PER_DAY}.")
+    return message, friends, data.get("my_username", "").lstrip("@")
+
+
+# JavaScript that runs inside the TikTok page. It reads the conversation list.
+LIST_CHATS_JS = """
+() => [...document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')].map((el, i) => ({
+  index: i,
+  key: el.innerText,
+  name: (el.querySelector('[data-e2e="dm-new-conversation-nickname"]')?.textContent || '')
+          .replace(/[\\u2068\\u2069]/g, '').trim()
+}))
+"""
+
+# Looks at the open chat and answers: did I message today? did they?
+TODAY_JS = """
+(me) => {
+  const list = document.querySelector('[data-e2e="dm-new-message-list"]');
+  if (!list) return null;
+  let today = false, mine = false, theirs = false, lastMine = '';
+  for (const n of list.querySelectorAll('[data-e2e="dm-new-time-separator"],[data-e2e="dm-new-chat-item"]')) {
+    if (n.getAttribute('data-e2e') === 'dm-new-time-separator') {
+      // separators for today only show a time (e.g. "21:04"); older ones include a date
+      today = !/[A-Za-z]/.test(n.innerText);
+      continue;
+    }
+    if (!today) continue;
+    const href = [...n.querySelectorAll('a')].map(a => a.getAttribute('href')).find(h => h && h.startsWith('/@')) || '';
+    if (href === '/@' + me) { mine = true; lastMine = n.innerText.trim(); } else if (href) theirs = true;
+  }
+  return { mine, theirs, lastMine };
+}
+"""
+
+
+def my_username(page):
+    """Find the logged-in account's @username from the profile link."""
+    href = page.evaluate("""() => {
+      const a = [...document.querySelectorAll('a[href^="/@"]')]
+        .find(a => a.querySelector('img') && a.closest('header, [data-e2e="profile-icon"], nav'));
+      return a ? a.getAttribute('href') : null;
+    }""")
+    return href[2:].split("?")[0] if href else None
+
+
+def scroll_list(page, px=400):
+    page.evaluate("""(px) => {
+      let s = document.querySelector('[data-e2e="dm-new-conversation-item"]');
+      while (s && !(s.scrollHeight > s.clientHeight + 10 && getComputedStyle(s).overflowY !== 'visible')) s = s.parentElement;
+      if (s) s.scrollTop += px;
+    }""", px)
+
+
+def load_inbox(page, tries=4):
+    """Open the inbox. Sometimes TikTok loads a blank list with no names,
+    so if we can't see any names, refresh and try again."""
+    for attempt in range(1, tries + 1):
+        page.goto(INBOX_URL)
+        try:
+            page.wait_for_selector('[data-e2e="dm-new-conversation-item"]', timeout=20000)
+            page.wait_for_function(
+                """() => [...document.querySelectorAll('[data-e2e="dm-new-conversation-nickname"]')]
+                        .filter(e => e.textContent.trim()).length >= 3""",
+                timeout=15000,
+            )
+            return True
+        except Exception:
+            log(f"Inbox looked blank (try {attempt}/{tries}), refreshing...")
+            page.wait_for_timeout(3000)
+    return False
+
+
+def open_chat(page, friend, retries=2):
+    """Try to find a friend's chat. If we can't, refresh and search again (up to `retries` more times)."""
+    for attempt in range(retries + 1):
+        if find_and_open_chat(page, friend):
+            return True
+        if attempt < retries:
+            log(f"   couldn't find {friend['name']}, refreshing and searching again ({attempt + 1}/{retries})")
+    return False
+
+
+def find_and_open_chat(page, friend):
+    """Find a friend's existing chat (by name, then confirm @username) and open it."""
+    want_name = friend["name"]
+    want_user = friend.get("username", "").lstrip("@")
+    if not load_inbox(page):
+        return False
+    tried = set()
+    for _ in range(80):                      # TikTok only draws chats near the screen,
+        for chat in page.evaluate(LIST_CHATS_JS):  # so we scroll slowly and look again
+            if not chat["name"].startswith(want_name) or chat["key"] in tried:
+                continue
+            tried.add(chat["key"])
+            page.locator('[data-e2e="dm-new-conversation-item"]').nth(chat["index"]).click()
+            try:
+                page.wait_for_selector('[data-e2e="dm-new-message-list"]', timeout=8000)
+            except Exception:
+                continue  # chat didn't open, try the next match
+            page.wait_for_timeout(1500)
+            # group chats have no @username, so this can be empty
+            got = page.evaluate("""() => (document.querySelector('[data-e2e="chat-uniqueid"]')?.textContent || '')""")
+            got = got.lstrip("@").strip()
+            if not want_user or got == want_user:
+                return True
+        scroll_list(page, 250)
+        page.wait_for_timeout(900)
+    return False
+
+
+# ---------- friend picker ----------
+
+SCAN_JS = """
+() => [...document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')].map(el => {
+  const lines = el.innerText.split('\\n').map(x => x.trim()).filter(Boolean);
+  return {
+    key: el.innerText,
+    name: (el.querySelector('[data-e2e="dm-new-conversation-nickname"]')?.textContent || '')
+            .replace(/[\\u2068\\u2069]/g, '').trim(),
+    preview: lines.slice(1, 3).join(' · '),
+  };
+})
+"""
+
+
+def list_top(page):
+    return page.evaluate("""() => {
+      let s = document.querySelector('[data-e2e="dm-new-conversation-item"]');
+      while (s && !(s.scrollHeight > s.clientHeight + 10 && getComputedStyle(s).overflowY !== 'visible')) s = s.parentElement;
+      return s ? s.scrollTop : 0;
+    }""")
+
+
+def scan_chats(page, limit=80):
+    """Scroll through your inbox and collect your most recent chats (name + last message)."""
+    chats, seen = [], set()
+    last_top = -1
+    for _ in range(200):
+        for c in page.evaluate(SCAN_JS):
+            if c["name"] and c["key"] not in seen:
+                seen.add(c["key"])
+                chats.append(c)
+        if len(chats) >= limit:
+            break
+        scroll_list(page, 250)
+        page.wait_for_timeout(700)
+        top = list_top(page)
+        if top == last_top:      # reached the bottom of the list
+            break
+        last_top = top
+    return chats[:limit]
+
+
+def open_by_key(page, key):
+    """Re-find a chat we saw during the scan and open it."""
+    if not load_inbox(page):
+        return False
+    for _ in range(200):
+        for i, c in enumerate(page.evaluate(SCAN_JS)):
+            if c["key"] == key:
+                page.locator('[data-e2e="dm-new-conversation-item"]').nth(i).click()
+                page.wait_for_selector('[data-e2e="dm-new-message-list"]', timeout=8000)
+                page.wait_for_timeout(1500)
+                return True
+        scroll_list(page, 250)
+        page.wait_for_timeout(700)
+    return False
+
+
+def pick_friends(page):
+    print("Scanning your TikTok chats (about a minute)...")
+    if not load_inbox(page):
+        print("Couldn't load your inbox. Try login.command first.")
+        return
+    chats = scan_chats(page)
+    print()
+    for n, c in enumerate(chats, 1):
+        print(f"{n:>3}. {c['name']:<28} {c['preview'][:45]}")
+    print()
+    raw = input("Type the numbers of your streak friends, separated by commas (e.g. 1, 4, 7): ")
+    picks = []
+    for part in raw.replace(" ", "").split(","):
+        if part.isdigit() and 1 <= int(part) <= len(chats):
+            picks.append(chats[int(part) - 1])
+    if not picks:
+        print("No valid numbers picked. Nothing changed.")
+        return
+    if len(picks) > MAX_PER_DAY:
+        print(f"That's {len(picks)} people. The limit is {MAX_PER_DAY}. Nothing changed.")
+        return
+
+    print(f"Getting @usernames for {len(picks)} friends...")
+    friends, me = [], ""
+    for c in picks:
+        username = ""
+        if open_by_key(page, c["key"]):
+            username = page.evaluate("""() => (document.querySelector('[data-e2e="chat-uniqueid"]')?.textContent || '')""").lstrip("@").strip()
+            if not me:  # your own @ shows up on your messages in the chat
+                hrefs = page.evaluate("""() => [...document.querySelectorAll('[data-e2e="dm-new-chat-item"] a[href^="/@"]')].map(a => a.getAttribute('href'))""")
+                others = {h[2:].split("?")[0] for h in hrefs} - {username}
+                if len(others) == 1 and username:
+                    me = others.pop()
+        entry = {"name": c["name"]}
+        if username:
+            entry["username"] = username
+        friends.append(entry)
+        print(f"   ✓ {c['name']}" + (f" (@{username})" if username else " (group chat)"))
+        human_pause(0.8, 1.6)
+
+    old = {}
+    if FRIENDS_FILE.exists():
+        old = json.loads(FRIENDS_FILE.read_text(encoding="utf-8"))
+        (HERE / "friends.backup.json").write_text(json.dumps(old, indent=2, ensure_ascii=False), encoding="utf-8")
+    data = {
+        "my_username": me or old.get("my_username", ""),
+        "message": old.get("message", "streak"),
+        "friends": friends,
+    }
+    FRIENDS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\nSaved {len(friends)} friends to friends.json" + (" (old list saved as friends.backup.json)" if old else ""))
+    if not data["my_username"]:
+        print('Couldn\'t detect your @username. Open friends.json and fill in "my_username".')
+
+
+def send(page, message):
+    box = page.locator(".public-DraftEditor-content")
+    box.click()
+    page.keyboard.type(message, delay=random.randint(60, 140))  # type like a person
+    human_pause(0.5, 1.2)
+    page.keyboard.press("Enter")
+
+
+def run(dry_run=False, login=False, pick=False, jitter=0):
+    if jitter:  # scheduled runs start at a random minute so it's not robot-exact every night
+        wait = random.randint(0, jitter * 60)
+        log(f"Scheduled run: waiting {wait // 60} min before starting")
+        time.sleep(wait)
+    with sync_playwright() as p:
+        browser = p.chromium.launch_persistent_context(
+            str(PROFILE_DIR),
+            headless=False,
+            args=[] if login else HIDDEN_WINDOW_ARGS,   # visible only when logging in
+            viewport={"width": 1280, "height": 900},
+        )
+        page = browser.pages[0] if browser.pages else browser.new_page()
+
+        if login:
+            page.goto("https://www.tiktok.com/login")
+            print("Log into TikTok in the window that opened.")
+            print("When you can see your feed, just CLOSE that window (Cmd+Q). Your login is saved.")
+            page.wait_for_event("close", timeout=0)
+            try:
+                browser.close()
+            except Exception:
+                pass
+            print("Login saved. Next: python3 streaks.py --dry-run")
+            return
+
+        if pick:
+            pick_friends(page)
+            browser.close()
+            return
+
+        message, friends, me = load_friends()
+        try:
+            if not load_inbox(page):
+                raise RuntimeError("blank inbox")
+        except Exception:
+            page.screenshot(path=str(HERE / "debug.png"))
+            log(f"Couldn't load your inbox (page was {page.url}). Saved debug.png. "
+                "If it's a login page, double-click login.command.")
+            browser.close()
+            return
+        me = me or my_username(page)
+        if not me:
+            log("Couldn't figure out your @username. Add \"my_username\" to friends.json.")
+            browser.close()
+            return
+
+        sent, skipped, missing = [], [], []
+        for friend in friends:
+            label = friend["name"] + (f" (@{friend['username']})" if friend.get("username") else "")
+            try:
+                found = open_chat(page, friend)
+            except Exception as e:
+                log(f"ERROR      {label}: {e.__class__.__name__}")
+                missing.append(label)
+                continue
+            if not found:
+                missing.append(label)
+                log(f"NOT FOUND  {label}")
+                continue
+            status = page.evaluate(TODAY_JS, me) or {"mine": False, "theirs": False}
+            if status["mine"] and status["theirs"]:
+                skipped.append(label)
+                log(f"skip       {label} (you both talked today)")
+            elif status.get("lastMine", "").lower() == message.lower():
+                skipped.append(label)
+                log(f"skip       {label} (already sent today's streak)")
+            else:
+                if dry_run:
+                    log(f"WOULD SEND {label}")
+                else:
+                    send(page, message)
+                    log(f"sent       {label}")
+                sent.append(label)
+            human_pause()
+
+        browser.close()
+        log(f"Done. {'Would send' if dry_run else 'Sent'}: {len(sent)} | skipped: {len(skipped)} | not found: {len(missing)}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Keep TikTok streaks alive.")
+    ap.add_argument("--login", action="store_true", help="open a window to log into TikTok")
+    ap.add_argument("--dry-run", action="store_true", help="don't send, just show what would happen")
+    ap.add_argument("--pick", action="store_true", help="choose your streak friends from your chats")
+    ap.add_argument("--jitter", type=int, default=0, help="wait a random 0..N minutes before starting")
+    args = ap.parse_args()
+    run(dry_run=args.dry_run, login=args.login, pick=args.pick, jitter=args.jitter)
