@@ -1,8 +1,8 @@
-Yooo dis my TikTok Streak Keeper 🔥
+# Yooo dis my TikTok Streak Keeper 🔥
 
-so like i kept losing my tt streaks my my friends kept crashing out on me and im lazy af so like this is a good investment. rn its mac only cus i use mac but later on i'll implement a windows version bc im nice
+so like i kept losing my tt streaks and my friends kept crashing out on me and im lazy af so like this is a good investment. rn its mac only cus i use mac but later on i'll implement a windows version bc im nice
 
-What it does: It runs in the background every night, checked the friends that you picked (you have to set that up) and sends a "streak" message to the people who need one (it checks who you've texted that day and sends to those you need to text to).
+What it does: It runs in the background every night, checks the friends that you picked (you have to set that up) and sends a "streak" message to the people who need one (it checks who you've texted that day and sends to those you need to text to).
 
 > READ BTW!! ⚠️⚠️⚠️ Automating TikTok is against TikTok's Terms of Service, and accounts can get restricted for automated activity. I built in guardrails to keep it lowk, but use it at your own risk.
 
@@ -13,7 +13,7 @@ How it decides who to message:
 
 ## Setup (For mac)
 Run these in order:
-1. setup.command --> installs everything (one time)
+1. setup.command --> installs everything (one time). If your Mac asks to install "Command Line Tools", click Install, then run setup.command again
 2. login.command --> opens TikTok. Log in, then close the window cus it saves
 3. pick-friends.command --> shows your chats, type the numbers of your streak friends
 4. test-run.command --> previews who would get a message (sends nothing, js a test run)
@@ -38,13 +38,13 @@ Your TikTok login (browser-profile/) and your friends list (friends.json) stay o
 They're in .gitignore, so they can't get uploaded by accident :p
 
 ## FAQ
-When it says "Not Found" for someone: TikTok sometimes loads the chat list blank, or it is just buggy from loading on the computer. I made it so it retries twice, so just run it again since its a TT thing since it won't double text the people it already sent to. Or just go in and do it yourself haha..
+**When it says "Not Found" for someone?** TikTok sometimes loads the chat list blank, or it is just buggy from loading on the computer. I made it so it retries twice, so just run it again since its a TT thing since it won't double text the people it already sent to. Or just go in and do it yourself haha..
 
-What if I have a Business/Creator account?: It works, it uses the direct inbox link.
+**What if I have a Business/Creator account?** It works, it uses the direct inbox link.
 
-Does my computer need to be on?: Yes, have it awake around the time that you set it up to be.
+**Does my computer need to be on?** Yes, have it awake around the time that you set it up to be. Keeping it plugged in helps.
 
-Questions or bugs, please open and issue and I'll check it whenever I can
+Questions or bugs, please [open an issue](../../issues) and I'll check it whenever I can
 
 Best,
 helen :3
