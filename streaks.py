@@ -103,39 +103,77 @@ def load_inbox(page, tries=4):
     return False
 
 
-def open_chat(page, friend, retries=2):
-    for attempt in range(retries + 1):
-        if find_and_open_chat(page, friend):
-            return True
-        if attempt < retries:
-            log(f"   couldn't find {friend['name']}, refreshing and searching again ({attempt + 1}/{retries})")
-    return False
+def read_open_username(page):
+    got = page.evaluate("""() => (document.querySelector('[data-e2e="chat-uniqueid"]')?.textContent || '')""")
+    return got.lstrip("@").strip()
 
 
-def find_and_open_chat(page, friend):
-    want_name = friend["name"]
-    want_user = friend.get("username", "").lstrip("@")
-    if not load_inbox(page):
-        return False
+def check_and_send(page, friend, me, message, dry_run, results):
+    label = friend["name"] + (f" (@{friend['username']})" if friend.get("username") else "")
+    status = page.evaluate(TODAY_JS, me) or {"mine": False, "theirs": False}
+    if status["mine"] and status["theirs"]:
+        results["skipped"].append(label)
+        log(f"skip       {label} (you both talked today)")
+    elif status.get("lastMine", "").lower() == message.lower():
+        results["skipped"].append(label)
+        log(f"skip       {label} (already sent today's streak)")
+    else:
+        if dry_run:
+            log(f"WOULD SEND {label}")
+        else:
+            send(page, message)
+            log(f"sent       {label}")
+        results["sent"].append(label)
+    human_pause()
+
+
+def sweep(page, pending, me, message, dry_run, results):
     tried = set()
-    for _ in range(80):
+    last_top, stuck = -1, 0
+    for _ in range(200):
+        if not pending:
+            return
+        names_left = {f["name"] for f in pending}
+        progress = False
         for chat in page.evaluate(LIST_CHATS_JS):
-            if not chat["name"].startswith(want_name) or chat["key"] in tried:
+            if chat["key"] in tried or not any(chat["name"].startswith(n) for n in names_left):
                 continue
             tried.add(chat["key"])
-            page.locator('[data-e2e="dm-new-conversation-item"]').nth(chat["index"]).click()
             try:
+                page.locator('[data-e2e="dm-new-conversation-item"]').nth(chat["index"]).click()
                 page.wait_for_selector('[data-e2e="dm-new-message-list"]', timeout=8000)
             except Exception:
                 continue
             page.wait_for_timeout(1500)
-            got = page.evaluate("""() => (document.querySelector('[data-e2e="chat-uniqueid"]')?.textContent || '')""")
-            got = got.lstrip("@").strip()
-            if not want_user or got == want_user:
-                return True
+            got = read_open_username(page)
+            match = None
+            for f in pending:
+                want = f.get("username", "").lstrip("@")
+                if chat["name"].startswith(f["name"]) and (got == want if want else not got):
+                    match = f
+                    break
+            if not match:
+                continue
+            pending.remove(match)
+            try:
+                check_and_send(page, match, me, message, dry_run, results)
+            except Exception as e:
+                log(f"ERROR      {match['name']}: {e.__class__.__name__}")
+                results["missing"].append(match["name"])
+            progress = True
+            break
+        if progress:
+            continue
         scroll_list(page, 250)
         page.wait_for_timeout(900)
-    return False
+        top = list_top(page)
+        if top == last_top:
+            stuck += 1
+            if stuck >= 2:
+                return
+        else:
+            stuck = 0
+        last_top = top
 
 
 SCAN_JS = """
@@ -303,34 +341,21 @@ def run(dry_run=False, login=False, pick=False, jitter=0):
             browser.close()
             return
 
-        sent, skipped, missing = [], [], []
-        for friend in friends:
-            label = friend["name"] + (f" (@{friend['username']})" if friend.get("username") else "")
-            try:
-                found = open_chat(page, friend)
-            except Exception as e:
-                log(f"ERROR      {label}: {e.__class__.__name__}")
-                missing.append(label)
-                continue
-            if not found:
-                missing.append(label)
-                log(f"NOT FOUND  {label}")
-                continue
-            status = page.evaluate(TODAY_JS, me) or {"mine": False, "theirs": False}
-            if status["mine"] and status["theirs"]:
-                skipped.append(label)
-                log(f"skip       {label} (you both talked today)")
-            elif status.get("lastMine", "").lower() == message.lower():
-                skipped.append(label)
-                log(f"skip       {label} (already sent today's streak)")
-            else:
-                if dry_run:
-                    log(f"WOULD SEND {label}")
-                else:
-                    send(page, message)
-                    log(f"sent       {label}")
-                sent.append(label)
-            human_pause()
+        results = {"sent": [], "skipped": [], "missing": []}
+        pending = list(friends)
+        for attempt in range(3):
+            if attempt:
+                log(f"Still looking for {len(pending)}, refreshing and sweeping again ({attempt}/2)")
+                if not load_inbox(page):
+                    continue
+            sweep(page, pending, me, message, dry_run, results)
+            if not pending:
+                break
+        for f in pending:
+            label = f["name"] + (f" (@{f['username']})" if f.get("username") else "")
+            results["missing"].append(label)
+            log(f"NOT FOUND  {label}")
+        sent, skipped, missing = results["sent"], results["skipped"], results["missing"]
 
         browser.close()
         log(f"Done. {'Would send' if dry_run else 'Sent'}: {len(sent)} | skipped: {len(skipped)} | not found: {len(missing)}")
