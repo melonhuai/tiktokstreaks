@@ -1,6 +1,7 @@
 import argparse
 import json
 import random
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,17 @@ def log(msg):
     print(line)
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+
+
+def notify(title, text):
+    if sys.platform != "darwin":
+        return
+    safe = lambda t: t.replace("\\", "").replace('"', "'")
+    try:
+        subprocess.run(["osascript", "-e", f'display notification "{safe(text)}" with title "{safe(title)}" sound name "Glass"'],
+                       timeout=10, check=False)
+    except Exception:
+        pass
 
 
 def human_pause(lo=1.5, hi=4.0):
@@ -359,6 +371,12 @@ def run(dry_run=False, login=False, pick=False, jitter=0):
 
         browser.close()
         log(f"Done. {'Would send' if dry_run else 'Sent'}: {len(sent)} | skipped: {len(skipped)} | not found: {len(missing)}")
+        summary = f"{'would send' if dry_run else 'sent'} {len(sent)} · skipped {len(skipped)}"
+        if missing:
+            names = ", ".join(m.split(" (@")[0] for m in missing)
+            notify("TikTok streaks ⚠️", f"{summary} · text these yourself: {names}")
+        else:
+            notify("TikTok streaks 🔥", f"{summary} · everyone's covered")
 
 
 if __name__ == "__main__":

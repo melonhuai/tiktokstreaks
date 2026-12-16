@@ -11,6 +11,8 @@ How it decides who to message:
 - your last message is already "streak" --> skips them (no double texting in my house)
 - anything else --> sends "streak"
 
+When it's done you get a Mac notification with who it sent to, and anyone it couldn't find so you can text them yourself 🔔
+
 ## Setup (For mac)
 Run these in order:
 1. setup.command --> installs everything (one time). If your Mac asks to install "Command Line Tools", click Install, then run setup.command again
