@@ -142,7 +142,7 @@ def check_and_send(page, friend, me, message, dry_run, results):
 def sweep(page, pending, me, message, dry_run, results):
     tried = set()
     last_top, stuck = -1, 0
-    for _ in range(200):
+    for _ in range(400):
         if not pending:
             return
         names_left = {f["name"] for f in pending}
@@ -161,7 +161,7 @@ def sweep(page, pending, me, message, dry_run, results):
             match = None
             for f in pending:
                 want = f.get("username", "").lstrip("@")
-                if chat["name"].startswith(f["name"]) and (got == want if want else not got):
+                if chat["name"].startswith(f["name"]) and (not want or got == want):
                     match = f
                     break
             if not match:
@@ -181,8 +181,9 @@ def sweep(page, pending, me, message, dry_run, results):
         top = list_top(page)
         if top == last_top:
             stuck += 1
-            if stuck >= 2:
+            if stuck >= 4:
                 return
+            page.wait_for_timeout(1500)
         else:
             stuck = 0
         last_top = top
@@ -212,8 +213,16 @@ def list_top(page):
 def scan_chats(page, limit=80):
     chats, seen = [], set()
     last_top = -1
+    blanks_left, stuck = 0, 0
     for _ in range(200):
-        for c in page.evaluate(SCAN_JS):
+        visible = page.evaluate(SCAN_JS)
+        for _ in range(6):
+            if all(c["name"] for c in visible):
+                break
+            page.wait_for_timeout(600)
+            visible = page.evaluate(SCAN_JS)
+        blanks_left = sum(1 for c in visible if not c["name"])
+        for c in visible:
             if c["name"] and c["key"] not in seen:
                 seen.add(c["key"])
                 chats.append(c)
@@ -223,8 +232,15 @@ def scan_chats(page, limit=80):
         page.wait_for_timeout(700)
         top = list_top(page)
         if top == last_top:
-            break
+            stuck += 1
+            if stuck >= 4:
+                break
+            page.wait_for_timeout(1500)
+            continue
+        stuck = 0
         last_top = top
+    if blanks_left:
+        print(f"(TikTok left {blanks_left} chat(s) blank. If someone's missing, run pick-friends again.)")
     return chats[:limit]
 
 
@@ -276,6 +292,9 @@ def pick_friends(page):
                 others = {h[2:].split("?")[0] for h in hrefs} - {username}
                 if len(others) == 1 and username:
                     me = others.pop()
+        if not username and FRIENDS_FILE.exists():
+            prev = json.loads(FRIENDS_FILE.read_text(encoding="utf-8")).get("friends", [])
+            username = next((f.get("username", "") for f in prev if f["name"] == c["name"]), "")
         entry = {"name": c["name"]}
         if username:
             entry["username"] = username
