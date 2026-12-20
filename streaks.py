@@ -126,6 +126,17 @@ def load_inbox(page, tries=4):
     return False
 
 
+def wait_chat_ready(page):
+    try:
+        page.wait_for_function(
+            """() => { const l = document.querySelector('[data-e2e="dm-new-message-list"]');
+                       return l && l.querySelector('[data-e2e="dm-new-chat-item"],[data-e2e="dm-new-time-separator"]'); }""",
+            timeout=4000)
+    except Exception:
+        pass
+    page.wait_for_timeout(300)
+
+
 def read_open_username(page):
     got = page.evaluate("""() => (document.querySelector('[data-e2e="chat-uniqueid"]')?.textContent || '')""")
     return got.lstrip("@").strip()
@@ -167,7 +178,7 @@ def sweep(page, pending, me, message, dry_run, results):
                 page.wait_for_selector('[data-e2e="dm-new-message-list"]', timeout=8000)
             except Exception:
                 continue
-            page.wait_for_timeout(1500)
+            wait_chat_ready(page)
             got = read_open_username(page)
             match = None
             for f in pending:
@@ -187,8 +198,8 @@ def sweep(page, pending, me, message, dry_run, results):
             break
         if progress:
             continue
-        scroll_list(page, 250)
-        page.wait_for_timeout(900)
+        scroll_list(page, 450)
+        page.wait_for_timeout(700)
         top = list_top(page)
         if top == last_top:
             stuck += 1
@@ -239,8 +250,8 @@ def scan_chats(page, limit=80):
                 chats.append(c)
         if len(chats) >= limit:
             break
-        scroll_list(page, 250)
-        page.wait_for_timeout(700)
+        scroll_list(page, 450)
+        page.wait_for_timeout(600)
         top = list_top(page)
         if top == last_top:
             stuck += 1
@@ -253,21 +264,6 @@ def scan_chats(page, limit=80):
     if blanks_left:
         print(f"(TikTok left {blanks_left} chat(s) blank. If someone's missing, run pick-friends again.)")
     return chats[:limit]
-
-
-def open_by_key(page, key):
-    if not load_inbox(page):
-        return False
-    for _ in range(200):
-        for i, c in enumerate(page.evaluate(SCAN_JS)):
-            if c["key"] == key:
-                page.locator('[data-e2e="dm-new-conversation-item"]').nth(i).click()
-                page.wait_for_selector('[data-e2e="dm-new-message-list"]', timeout=8000)
-                page.wait_for_timeout(1500)
-                return True
-        scroll_list(page, 250)
-        page.wait_for_timeout(700)
-    return False
 
 
 def pick_friends(page):
@@ -293,25 +289,71 @@ def pick_friends(page):
         return
 
     print(f"Getting @usernames for {len(picks)} friends...")
-    friends, me = [], ""
+    wanted = {c["key"]: c for c in picks}
+    found, me = {}, ""
+    for attempt in range(3):
+        if len(found) == len(wanted) or not load_inbox(page):
+            break
+        if attempt:
+            print(f"   still missing {len(wanted) - len(found)}, refreshing and looking again ({attempt}/2)")
+        last_top, stuck, tried = -1, 0, set()
+        for _ in range(300):
+            if len(found) == len(wanted):
+                break
+            hit = False
+            visible = page.evaluate(SCAN_JS)
+            for _ in range(6):
+                if all(v["name"] for v in visible):
+                    break
+                page.wait_for_timeout(600)
+                visible = page.evaluate(SCAN_JS)
+            for i, c in enumerate(visible):
+                if c["key"] not in wanted or c["key"] in found or c["key"] in tried:
+                    continue
+                tried.add(c["key"])
+                try:
+                    page.locator('[data-e2e="dm-new-conversation-item"]').nth(i).click()
+                    page.wait_for_selector('[data-e2e="dm-new-message-list"]', timeout=8000)
+                except Exception:
+                    continue
+                wait_chat_ready(page)
+                username = read_open_username(page)
+                found[c["key"]] = username
+                if not me and username:
+                    hrefs = page.evaluate("""() => [...document.querySelectorAll('[data-e2e="dm-new-chat-item"] a[href^="/@"]')].map(a => a.getAttribute('href'))""")
+                    others = {h[2:].split("?")[0] for h in hrefs} - {username}
+                    if len(others) == 1:
+                        me = others.pop()
+                hit = True
+                break
+            if hit:
+                continue
+            scroll_list(page, 450)
+            page.wait_for_timeout(600)
+            top = list_top(page)
+            if top == last_top:
+                stuck += 1
+                if stuck >= 4:
+                    break
+                page.wait_for_timeout(1500)
+            else:
+                stuck = 0
+            last_top = top
+
+    prev = []
+    if FRIENDS_FILE.exists():
+        prev = json.loads(FRIENDS_FILE.read_text(encoding="utf-8")).get("friends", [])
+    friends = []
     for c in picks:
-        username = ""
-        if open_by_key(page, c["key"]):
-            username = page.evaluate("""() => (document.querySelector('[data-e2e="chat-uniqueid"]')?.textContent || '')""").lstrip("@").strip()
-            if not me:
-                hrefs = page.evaluate("""() => [...document.querySelectorAll('[data-e2e="dm-new-chat-item"] a[href^="/@"]')].map(a => a.getAttribute('href'))""")
-                others = {h[2:].split("?")[0] for h in hrefs} - {username}
-                if len(others) == 1 and username:
-                    me = others.pop()
-        if not username and FRIENDS_FILE.exists():
-            prev = json.loads(FRIENDS_FILE.read_text(encoding="utf-8")).get("friends", [])
-            username = next((f.get("username", "") for f in prev if f["name"] == c["name"]), "")
+        username = found.get(c["key"], "") or next((f.get("username", "") for f in prev if f["name"] == c["name"]), "")
         entry = {"name": c["name"]}
         if username:
             entry["username"] = username
         friends.append(entry)
-        print(f"   ✓ {c['name']}" + (f" (@{username})" if username else " (group chat)"))
-        human_pause(0.8, 1.6)
+        print(f"   ✓ {c['name']}" + (f" (@{username})" if username else " (no @ found, will match by name)"))
+    missed = [c["name"] for c in picks if c["key"] not in found]
+    if missed:
+        print(f"\n(Couldn't reach {len(missed)} chat(s): {', '.join(missed)}. Run pick-friends again to grab their @.)")
 
     old = {}
     if FRIENDS_FILE.exists():
