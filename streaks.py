@@ -26,6 +26,17 @@ def log(msg):
 
 
 def notify(title, text):
+    if sys.platform == "win32":
+        q = lambda t: t.replace("'", "''")
+        ps = ("Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; "
+              "$n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; "
+              f"$n.ShowBalloonTip(10000, '{q(title)}', '{q(text)}', 'Info'); Start-Sleep 8; $n.Dispose()")
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                           timeout=20, check=False, creationflags=0x08000000)
+        except Exception:
+            pass
+        return
     if sys.platform != "darwin":
         return
     safe = lambda t: t.replace("\\", "").replace('"', "'")
@@ -342,7 +353,7 @@ def run(dry_run=False, login=False, pick=False, jitter=0):
         if login:
             page.goto("https://www.tiktok.com/login")
             print("Log into TikTok in the window that opened.")
-            print("When you can see your feed, just CLOSE that window (Cmd+Q). Your login is saved.")
+            print("When you can see your feed, just CLOSE that window. Your login is saved.")
             page.wait_for_event("close", timeout=0)
             try:
                 browser.close()
